@@ -477,13 +477,30 @@ Status replace_file(const std::filesystem::path& source, const std::filesystem::
   // MOVEFILE_WRITE_THROUGH is what makes the replacement durable before this
   // returns: without it the rename could still be sitting in a cache when the
   // process dies, and the pointer would name a generation that is not there.
-  if (::MoveFileExW(source.c_str(), destination.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+  //
+  // While a reader has the destination open (an inspection, a backup, an
+  // antivirus or indexing scan) the replace fails until the reader closes it,
+  // so it is retried for a bounded time (about 2 s). A directory or a read-only
+  // file in the way is not transient and fails at once.
+  for (int attempt = 0;; ++attempt) {
+    if (::MoveFileExW(source.c_str(), destination.c_str(),
+                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+      return Status::success();
+    }
     const DWORD last = ::GetLastError();
-    return failure(windows_missing_code(last), "replace_file: MoveFileExW", source,
-                   describe_system_error(windows_error(last)) + ", destination [" + to_utf8(destination) + "]");
+    const DWORD attributes = ::GetFileAttributesW(destination.c_str());
+    const bool blocked =
+        attributes != INVALID_FILE_ATTRIBUTES &&
+        (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) != 0;
+    const bool transient = (last == ERROR_ACCESS_DENIED || last == ERROR_SHARING_VIOLATION ||
+                            last == ERROR_LOCK_VIOLATION) &&
+                           !blocked;
+    if (!transient || attempt >= 100) {
+      return failure(windows_missing_code(last), "replace_file: MoveFileExW", source,
+                     describe_system_error(windows_error(last)) + ", destination [" + to_utf8(destination) + "]");
+    }
+    ::Sleep(20);
   }
-  return Status::success();
 #else
   if (::rename(source.c_str(), destination.c_str()) != 0) {
     const int last = errno;

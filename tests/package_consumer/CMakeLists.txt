@@ -38,8 +38,10 @@ endif()
 # in a sanitizer build instead of excluding it from one.
 if(FDC_CONSUMER_SANITIZERS)
   if(MSVC)
-    target_compile_options(fdc_consumer PRIVATE /fsanitize=address)
-    target_link_options(fdc_consumer PRIVATE /fsanitize=address)
+    # The linker does not know /fsanitize=address (LNK4044); /Zi and /DEBUG
+    # keep the debug information of the sanitizer objects.
+    target_compile_options(fdc_consumer PRIVATE /fsanitize=address /Zi)
+    target_link_options(fdc_consumer PRIVATE /INCREMENTAL:NO /DEBUG)
   else()
     target_compile_options(fdc_consumer PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(fdc_consumer PRIVATE -fsanitize=address,undefined)

@@ -91,7 +91,9 @@ if(FDC_SANITIZERS)
         "-DFDC_SANITIZERS=OFF or install that component.")
     endif()
     set(FDC_SANITIZER_COMPILE_OPTIONS /fsanitize=address /Zi)
-    set(FDC_SANITIZER_LINK_OPTIONS /fsanitize=address)
+    # The linker does not know /fsanitize=address (LNK4044); /DEBUG keeps the
+    # debug information of the sanitizer objects (LNK4302 without it).
+    set(FDC_SANITIZER_LINK_OPTIONS /INCREMENTAL:NO /DEBUG)
     message(STATUS "FacilityDrainCoordinator: AddressSanitizer enabled (MSVC)")
   elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     check_cxx_compiler_flag("-fsanitize=address,undefined" FDC_COMPILER_HAS_ASAN_UBSAN)

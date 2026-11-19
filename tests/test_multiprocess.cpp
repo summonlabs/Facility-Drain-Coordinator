@@ -11,6 +11,7 @@
 #include "fdc_test_support.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -145,6 +146,12 @@ int crash_at_mode(const std::vector<std::string>& args) {
     return 64;
   }
 
+#if defined(_MSC_VER)
+  // The crash hook ends this process with abort(). The runtime's abort dialog
+  // and fault report are turned off, so a Debug build of the suite does not
+  // stop and wait for someone to dismiss a dialog.
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
   touch(ready);
   Scaffold scaffold = Scaffold::durable(root, Limits{}, faults);
   scaffold.create_plan(kPlan);

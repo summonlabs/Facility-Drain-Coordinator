@@ -9,9 +9,12 @@
 
 #include "fdc_test_support.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace facilitydrain;
@@ -69,6 +72,36 @@ FDC_TEST(persistence, every_accepted_mutation_advances_the_commit_sequence) {
   FDC_CHECK(inspection.value().has_pointer);
   FDC_CHECK_EQ(inspection.value().sequence.value(), 2U);
   FDC_CHECK(inspection.value().generation_files >= 1U);
+}
+
+FDC_TEST(persistence, a_publication_waits_for_a_reader_of_the_pointer) {
+  TempDir dir{"persistence-pointer-reader"};
+  Scaffold scaffold = Scaffold::durable(dir.path());
+  scaffold.create_plan(kPlan);
+  FDC_CHECK_EQ(scaffold.coordinator().commit_sequence().value(), 1U);
+
+  // A reader has the pointer record open for a moment (an inspection, a
+  // backup, a scan) while the next publication replaces it.
+  std::ifstream reader(dir.path() / "CURRENT", std::ios::binary);
+  const bool reader_open = static_cast<bool>(reader);
+  std::thread release([&reader] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    reader.close();
+  });
+  bool published = true;
+  try {
+    scaffold.enumerate(kPlan, OwnerDomain::kAsi, CoverageState::kComplete, 1, {});
+  } catch (...) {
+    published = false;
+  }
+  release.join();
+  FDC_CHECK(reader_open);
+  FDC_CHECK(published);
+  FDC_CHECK_EQ(scaffold.coordinator().commit_sequence().value(), 2U);
+
+  const auto inspection = inspect_store(dir.path(), Limits{});
+  FDC_REQUIRE_OK(inspection);
+  FDC_CHECK_EQ(inspection.value().sequence.value(), 2U);
 }
 
 FDC_TEST(persistence, a_rejected_mutation_publishes_nothing) {
