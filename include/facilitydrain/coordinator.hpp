@@ -153,6 +153,8 @@ struct RecordEnumerationRequest {
 
 struct RecordEnumerationOutcome {
   EnumerationEvidence evidence{};
+  /// True when the record is the plan's manifest of record. One that was taken under a
+  /// different generation set, or before the fence floor, is recorded and not accepted.
   bool accepted = false;
   bool bound_manifest = false;
   bool fenced = false;
@@ -338,74 +340,74 @@ struct SupersedeRequestOutcome {
 // invoked while holding it, and snapshots are copied under the lock and
 // rendered outside it.
 
-class FACILITYDRAIN_API Coordinator {
+class Coordinator {
  public:
   /// Opens or creates a durable store. Returns kStoreLocked when another live
   /// process holds the store, kMissingGenerationFile or kStoreCorrupt when the
   /// published generation cannot be verified, and kStoreVersionUnsupported for
   /// a store written by an incompatible layout or payload version.
-  [[nodiscard]] static Result<Coordinator> open(const CoordinatorOpenRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API static Result<Coordinator> open(const CoordinatorOpenRequest& request);
 
   /// Opens a coordinator with no durability at all, for analysis and tests of
   /// the decision rules. An ephemeral coordinator refuses nothing it would
   /// otherwise accept; it simply forgets.
-  [[nodiscard]] static Result<Coordinator> open_ephemeral(const EphemeralOptions& options = {});
+  [[nodiscard]] FACILITYDRAIN_API static Result<Coordinator> open_ephemeral(const EphemeralOptions& options = {});
 
-  ~Coordinator();
-  Coordinator(Coordinator&& other) noexcept;
-  Coordinator& operator=(Coordinator&& other) noexcept;
+  FACILITYDRAIN_API ~Coordinator();
+  FACILITYDRAIN_API Coordinator(Coordinator&& other) noexcept;
+  FACILITYDRAIN_API Coordinator& operator=(Coordinator&& other) noexcept;
   Coordinator(const Coordinator&) = delete;
   Coordinator& operator=(const Coordinator&) = delete;
 
   // -- mutations -------------------------------------------------------------
 
-  [[nodiscard]] Result<CreatePlanOutcome> create_plan(const CreatePlanRequest& request);
-  [[nodiscard]] Result<RevisePlanOutcome> revise_plan(const RevisePlanRequest& request);
-  [[nodiscard]] Result<RecordEnumerationOutcome> record_enumeration(const RecordEnumerationRequest& request);
-  [[nodiscard]] Result<IssueRequestsOutcome> issue_requests(const IssueRequestsRequest& request);
-  [[nodiscard]] Result<ConfirmDeliveryOutcome> confirm_delivery(const ConfirmDeliveryRequest& request);
-  [[nodiscard]] Result<RecordAcknowledgementOutcome> record_acknowledgement(
+  [[nodiscard]] FACILITYDRAIN_API Result<CreatePlanOutcome> create_plan(const CreatePlanRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<RevisePlanOutcome> revise_plan(const RevisePlanRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<RecordEnumerationOutcome> record_enumeration(const RecordEnumerationRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<IssueRequestsOutcome> issue_requests(const IssueRequestsRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<ConfirmDeliveryOutcome> confirm_delivery(const ConfirmDeliveryRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<RecordAcknowledgementOutcome> record_acknowledgement(
       const RecordAcknowledgementRequest& request);
-  [[nodiscard]] Result<IngestCompletionOutcome> ingest_completion(const IngestCompletionRequest& request);
-  [[nodiscard]] Result<RecordResidualOutcome> record_residual(const RecordResidualRequest& request);
-  [[nodiscard]] Result<ResolveResidualOutcome> resolve_residual(const ResolveResidualRequest& request);
-  [[nodiscard]] Result<GrantSafeToRemoveOutcome> grant_safe_to_remove(const GrantSafeToRemoveRequest& request);
-  [[nodiscard]] Result<FenceSafeToRemoveOutcome> fence_safe_to_remove(const FenceSafeToRemoveRequest& request);
-  [[nodiscard]] Result<CancelPlanOutcome> cancel_plan(const CancelPlanRequest& request);
-  [[nodiscard]] Result<FailPlanOutcome> fail_plan(const FailPlanRequest& request);
-  [[nodiscard]] Result<SupersedeRequestOutcome> supersede_request(const SupersedeRequestRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<IngestCompletionOutcome> ingest_completion(const IngestCompletionRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<RecordResidualOutcome> record_residual(const RecordResidualRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<ResolveResidualOutcome> resolve_residual(const ResolveResidualRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<GrantSafeToRemoveOutcome> grant_safe_to_remove(const GrantSafeToRemoveRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<FenceSafeToRemoveOutcome> fence_safe_to_remove(const FenceSafeToRemoveRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<CancelPlanOutcome> cancel_plan(const CancelPlanRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<FailPlanOutcome> fail_plan(const FailPlanRequest& request);
+  [[nodiscard]] FACILITYDRAIN_API Result<SupersedeRequestOutcome> supersede_request(const SupersedeRequestRequest& request);
 
   // -- queries ---------------------------------------------------------------
 
-  [[nodiscard]] Result<CoordinatorSnapshot> snapshot() const;
-  [[nodiscard]] Result<DrainPlanSnapshot> plan(PlanId id) const;
-  [[nodiscard]] Result<ResidualLedger> residuals(PlanId id) const;
-  [[nodiscard]] Result<std::vector<DrainRequest>> requests(PlanId id) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<CoordinatorSnapshot> snapshot() const;
+  [[nodiscard]] FACILITYDRAIN_API Result<DrainPlanSnapshot> plan(PlanId id) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<ResidualLedger> residuals(PlanId id) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<std::vector<DrainRequest>> requests(PlanId id) const;
   /// Pure: recomputes the verdict from the recorded facts without changing
   /// anything, so it can be asked as often as the caller likes.
-  [[nodiscard]] Result<SafeToRemoveEvaluation> evaluate_safe_to_remove(PlanId id) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<SafeToRemoveEvaluation> evaluate_safe_to_remove(PlanId id) const;
   /// The deterministic explanation of the current verdict for a plan.
-  [[nodiscard]] Result<std::string> explain(PlanId id) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<std::string> explain(PlanId id) const;
 
-  [[nodiscard]] Result<std::string> export_text(const ReportOptions& options = {}) const;
-  [[nodiscard]] Result<std::string> export_json(const ReportOptions& options = {}) const;
-  [[nodiscard]] Result<std::string> export_plan_text(PlanId id, const ReportOptions& options = {}) const;
-  [[nodiscard]] Result<std::string> export_plan_json(PlanId id, const ReportOptions& options = {}) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<std::string> export_text(const ReportOptions& options = {}) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<std::string> export_json(const ReportOptions& options = {}) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<std::string> export_plan_text(PlanId id, const ReportOptions& options = {}) const;
+  [[nodiscard]] FACILITYDRAIN_API Result<std::string> export_plan_json(PlanId id, const ReportOptions& options = {}) const;
 
   /// Flushes the store's published generation and its directory to the storage
   /// device. Every accepted mutation is already durable on return; this exists
   /// for callers that want an explicit barrier.
-  [[nodiscard]] Status flush();
+  [[nodiscard]] FACILITYDRAIN_API Status flush();
 
   // -- facts -----------------------------------------------------------------
 
-  [[nodiscard]] const RecoveryReport& recovery() const noexcept;
-  [[nodiscard]] IncarnationId incarnation() const noexcept;
-  [[nodiscard]] ControlEpoch control_epoch() const noexcept;
-  [[nodiscard]] CommitSequence commit_sequence() const noexcept;
-  [[nodiscard]] ObservationSequence observation_sequence() const noexcept;
-  [[nodiscard]] Limits limits() const noexcept;
-  [[nodiscard]] bool durable() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API const RecoveryReport& recovery() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API IncarnationId incarnation() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API ControlEpoch control_epoch() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API CommitSequence commit_sequence() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API ObservationSequence observation_sequence() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API Limits limits() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool durable() const noexcept;
 
   /// Opaque implementation type. It is declared here because the library's
   /// translation units define it, and it is incomplete in this header: it has

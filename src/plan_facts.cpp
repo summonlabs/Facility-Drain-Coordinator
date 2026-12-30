@@ -97,6 +97,9 @@ ErrorCode enumeration_acceptance(const PlanRecord& plan, const EnumerationEviden
   if (evidence.scope_manifest_digest != plan.spec.targets.digest()) {
     return ErrorCode::kScopeManifestMismatch;
   }
+  if (evidence.generations != plan.spec.bindings.generations) {
+    return ErrorCode::kGenerationIncompatible;
+  }
   const auto& bound = plan.spec.bindings.manifest_digest(evidence.domain);
   if (!bound.has_value() || bound.value() != evidence.manifest_digest) {
     return ErrorCode::kConsumerDigestMismatch;
@@ -267,7 +270,6 @@ DrainPlanSnapshot build_plan_snapshot(const PlanRecord& plan, ControlEpoch curre
 
   for (std::uint32_t index = 0; index < kOwnerDomainCount; ++index) {
     const OwnerDomain domain = owner_domain_at(index);
-    const ObservationSequence floor = plan.fence.has_value() ? plan.fence->floor : ObservationSequence{};
 
     if (const EnumerationRecord* enumeration = newest_enumeration(plan, domain); enumeration != nullptr) {
       DomainEnumerationSnapshot& view = snapshot.enumerations[index];

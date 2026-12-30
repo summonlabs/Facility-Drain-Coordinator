@@ -66,6 +66,21 @@ Status validate_consumers(const std::vector<ConsumerRecord>& consumers, const Li
 /// The fence floor after a change. Only a reason that invalidates the meaning of
 /// earlier evidence moves the floor forward; a restart or an epoch change means
 /// the authority is gone, not that the evidence became false.
+/// The newest observation any recorded evidence of the plan carries. An owner numbers
+/// its observations itself, so it can be ahead of the caller's own sequence.
+ObservationSequence newest_observation(const PlanRecord& plan) {
+  ObservationSequence newest{};
+  for (std::uint32_t index = 0; index < kOwnerDomainCount; ++index) {
+    for (const auto& record : plan.enumerations[index]) {
+      newest = std::max(newest, record.evidence.observed_at);
+    }
+    for (const auto& record : plan.completions[index]) {
+      newest = std::max(newest, record.observed_at);
+    }
+  }
+  return newest;
+}
+
 ObservationSequence advanced_floor(const PlanRecord& plan, FenceReason reason, ObservationSequence observation) {
   const ObservationSequence existing = plan.fence.has_value() ? plan.fence->floor : ObservationSequence{};
   switch (reason) {
@@ -81,9 +96,9 @@ ObservationSequence advanced_floor(const PlanRecord& plan, FenceReason reason, O
     case FenceReason::kScopeManifestChanged:
     case FenceReason::kOperatorFence:
     case FenceReason::kDependencyChange:
-      return observation > existing ? observation : existing;
+      break;
   }
-  return observation > existing ? observation : existing;
+  return std::max({existing, observation, newest_observation(plan)});
 }
 
 /// Withdraws a removal answer if one is recorded, and records why. Returns true
@@ -98,6 +113,25 @@ bool withdraw_authority(PlanRecord& plan, FenceReason reason, ObservationSequenc
   detail::apply_fence(plan, reason, floor, plan.spec.revision, epoch, commit, milliseconds, std::move(detail));
   plan.grant.reset();
   return true;
+}
+
+/// An obligation that came back. It withdraws an answer like any other change, and it
+/// moves the floor even when there was none: what was reported before cannot prove it
+/// gone.
+bool fence_reopened(PlanRecord& plan, ObservationSequence observation, ControlEpoch epoch, CommitSequence commit,
+                    std::int64_t milliseconds, std::string detail) {
+  const bool withdrawn = plan.grant.has_value();
+  const ObservationSequence floor = advanced_floor(plan, FenceReason::kNewObligation, observation);
+  detail::apply_fence(plan, FenceReason::kNewObligation, floor, plan.spec.revision, epoch, commit, milliseconds,
+                      std::move(detail));
+  plan.grant.reset();
+  return withdrawn;
+}
+
+/// A bounded text built from a lead and what the caller said. The caller's text alone is
+/// within the bound; when the lead would push it over, the lead is what goes.
+std::string bounded_detail(std::string_view lead, const std::string& text, const Limits& limits) {
+  return lead.size() + text.size() <= limits.max_annotation_bytes ? std::string{lead} + text : text;
 }
 
 ContentDigest scope_digest_of(const PlanRecord& plan) { return plan.spec.targets.digest(); }
@@ -541,6 +575,17 @@ Result<RecordEnumerationOutcome> Coordinator::record_enumeration(const RecordEnu
     return Result<RecordEnumerationOutcome>{consumers.error()};
   }
 
+  for (std::uint32_t index = 0; index < kOwnerDomainCount; ++index) {
+    if (index != domain_index(request.domain) && !grouped[index].empty()) {
+      // Leaving it out would lose an obligation the owner has just named.
+      return make_error<RecordEnumerationOutcome>(
+          ErrorCode::kConflictingField,
+          "obligation " + to_string(grouped[index].front().obligation) + " belongs to " +
+              std::string{to_token(owner_domain_at(index))} + ", but this enumeration is about " +
+              std::string{to_token(request.domain)});
+    }
+  }
+
   EnumerationEvidence evidence;
   evidence.domain = request.domain;
   evidence.coverage = request.coverage;
@@ -563,8 +608,11 @@ Result<RecordEnumerationOutcome> Coordinator::record_enumeration(const RecordEnu
           "no consumer manifest digest is bound for this domain yet, and only a complete enumeration can "
           "bind one");
     }
-    outcome.bound_manifest = true;
-    outcome.accepted = true;
+    // Only an enumeration of the world the plan is bound to can decide its manifest.
+    PlanRecord candidate = *current;
+    candidate.spec.bindings.set_manifest_digest(request.domain, evidence.manifest_digest);
+    outcome.bound_manifest = detail::enumeration_acceptance(candidate, evidence) == ErrorCode::kOk;
+    outcome.accepted = outcome.bound_manifest;
   } else if (bound.value() != evidence.manifest_digest) {
     // The owner reports a different set of consumers than the plan was planned
     // against. Silently adopting it would change what the plan means, so the
@@ -575,7 +623,7 @@ Result<RecordEnumerationOutcome> Coordinator::record_enumeration(const RecordEnu
             " does not match the plan binding " + bound.value().to_hex() +
             "; revise the plan to adopt the new manifest");
   } else {
-    outcome.accepted = true;
+    outcome.accepted = detail::enumeration_acceptance(*current, evidence) == ErrorCode::kOk;
   }
 
   CoordinatorState next = impl_->state;
@@ -850,6 +898,11 @@ Result<ConfirmDeliveryOutcome> Coordinator::confirm_delivery(const ConfirmDelive
     return make_error<ConfirmDeliveryOutcome>(ErrorCode::kInvalidStateTransition,
                                               "the request was cancelled with the plan");
   }
+  const Status reference =
+      detail::validate_text(request.delivery_reference, "delivery_reference", limits.max_annotation_bytes);
+  if (!reference.ok()) {
+    return Result<ConfirmDeliveryOutcome>{reference.error()};
+  }
   if (found->state != RequestState::kStaged) {
     // Delivery confirmed twice is a replay of the same statement, not a second
     // delivery, so it is accepted and changes nothing.
@@ -1049,10 +1102,24 @@ Result<IngestCompletionOutcome> Coordinator::ingest_completion(const IngestCompl
 
 
   std::vector<ResidualEntry> residuals = request.residuals;
-  for (auto& entry : residuals) {
+  std::size_t added = 0;
+  for (std::size_t index = 0; index < residuals.size(); ++index) {
+    ResidualEntry& entry = residuals[index];
+    if (!is_known(entry.kind)) {
+      return make_error<IngestCompletionOutcome>(ErrorCode::kInvalidEnumValue,
+                                                 "the residual kind is outside the defined kinds");
+    }
     entry.domain = request.domain;
     entry.state = ResidualState::kOpen;
     entry.recorded_at = request.context.observation;
+    entry.resolved_at = ObservationSequence{};
+    entry.resolution_evidence_generation = EvidenceGeneration{};
+    const auto end = residuals.begin() + static_cast<std::ptrdiff_t>(index);
+    if (std::find(residuals.begin(), end, entry) == end &&
+        std::find(current->residuals.entries.begin(), current->residuals.entries.end(), entry) ==
+            current->residuals.entries.end()) {
+      ++added;
+    }
     if (entry.detail.empty()) {
       entry.detail = "reported by " + request.source;
     }
@@ -1060,6 +1127,11 @@ Result<IngestCompletionOutcome> Coordinator::ingest_completion(const IngestCompl
     if (!detail.ok()) {
       return Result<IngestCompletionOutcome>{detail.error()};
     }
+  }
+  if (current->residuals.entries.size() + added > limits.max_residuals_per_plan) {
+    return make_error<IngestCompletionOutcome>(
+        ErrorCode::kTooManyEntries,
+        "the report names more obligations than the residual ledger of the plan may still take");
   }
   const bool reveals_obligations = evidence.residual_count_known && evidence.residual_count > 0;
 
@@ -1085,15 +1157,18 @@ Result<IngestCompletionOutcome> Coordinator::ingest_completion(const IngestCompl
       reveals_obligations ? std::string{"new obligations were reported by "} + request.source
                           : std::string{"new completion evidence was recorded for "} +
                                 std::string{to_token(request.domain)});
+  bool came_back = false;
+  for (auto& entry : residuals) {
+    came_back = detail::upsert_residual(*plan, entry, limits) || came_back;
+    ++outcome.residuals_recorded;
+  }
+  if (came_back) {
+    fence_reopened(*plan, request.context.observation, next.control_epoch, next.commit_sequence, milliseconds,
+                   "a relinquished obligation was reported again by " + request.source);
+    outcome.fenced = true;
+  }
   if (outcome.fenced) {
     outcome.fence = plan->fence;
-  }
-
-  for (auto& entry : residuals) {
-    if (detail::upsert_residual(*plan, entry, limits)) {
-      outcome.fenced = true;
-    }
-    ++outcome.residuals_recorded;
   }
 
   plan->completions[domain_index(request.domain)].push_back(evidence);
@@ -1177,10 +1252,12 @@ Result<RecordResidualOutcome> Coordinator::record_residual(const RecordResidualR
   const bool reopened = detail::upsert_residual(*plan, entry, limits);
   // An obligation that was resolved and is now present again is a new
   // obligation appearing, which is exactly what withdraws removal authority.
-  const bool withdrawn = withdraw_authority(
-      *plan, reopened ? FenceReason::kNewObligation : FenceReason::kEvidenceSuperseded,
-      request.context.observation, next.control_epoch, next.commit_sequence, milliseconds,
-      "a residual entry was recorded for " + std::string{to_token(entry.domain)});
+  const std::string recorded = "a residual entry was recorded for " + std::string{to_token(entry.domain)};
+  const bool withdrawn =
+      reopened ? fence_reopened(*plan, request.context.observation, next.control_epoch, next.commit_sequence,
+                                milliseconds, recorded)
+               : withdraw_authority(*plan, FenceReason::kEvidenceSuperseded, request.context.observation,
+                                    next.control_epoch, next.commit_sequence, milliseconds, recorded);
   RecordResidualOutcome outcome;
   outcome.entry = entry;
   outcome.fenced = reopened || withdrawn;
@@ -1247,6 +1324,11 @@ Result<ResolveResidualOutcome> Coordinator::resolve_residual(const ResolveResidu
         ErrorCode::kObligationNotDeclared,
         "no residual entry exists for " + std::string{to_token(request.domain)} + " obligation " +
             to_string(request.obligation) + " of kind " + std::string{to_token(request.kind)});
+  }
+  if (found->kind == ResidualKind::kProtectedObligation && found->state == ResidualState::kOpen) {
+    // The policy forbids it, and no evidence overrides a policy.
+    return make_error<ResolveResidualOutcome>(ErrorCode::kProtectedObligation,
+                                              "a protected obligation may not be relinquished");
   }
   if (found->state == ResidualState::kRelinquished) {
     // Resolving an already resolved entry repeats a statement that is already
@@ -1490,7 +1572,7 @@ Result<CancelPlanOutcome> Coordinator::cancel_plan(const CancelPlanRequest& requ
     if (is_request_outstanding(recorded.state) || recorded.state == RequestState::kAcknowledged) {
       recorded.state = RequestState::kCancelled;
       recorded.settled_at = request.context.observation;
-      recorded.settlement_detail = "plan cancelled: " + request.reason;
+      recorded.settlement_detail = bounded_detail("plan cancelled: ", request.reason, limits);
       ++cancelled;
     }
   }
@@ -1555,7 +1637,7 @@ Result<FailPlanOutcome> Coordinator::fail_plan(const FailPlanRequest& request) {
     if (is_request_outstanding(recorded.state) || recorded.state == RequestState::kAcknowledged) {
       recorded.state = RequestState::kFailed;
       recorded.settled_at = request.context.observation;
-      recorded.settlement_detail = "plan failed: " + request.reason;
+      recorded.settlement_detail = bounded_detail("plan failed: ", request.reason, limits);
     }
   }
   const ObservationSequence floor = advanced_floor(*plan, FenceReason::kPlanFailed, request.context.observation);
@@ -1626,6 +1708,10 @@ Result<SupersedeRequestOutcome> Coordinator::supersede_request(const SupersedeRe
   if (found->key.attempt.value() + 1U > limits.max_attempts_per_key) {
     return make_error<SupersedeRequestOutcome>(
         ErrorCode::kCounterExhausted, "the attempt counter for this request key has reached its bound");
+  }
+  if (current->requests.size() >= limits.max_requests_per_plan) {
+    return make_error<SupersedeRequestOutcome>(
+        ErrorCode::kTooManyEntries, "the plan already holds the configured maximum of drain requests");
   }
 
   CoordinatorState next = impl_->state;

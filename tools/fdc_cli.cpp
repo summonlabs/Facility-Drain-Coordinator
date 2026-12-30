@@ -41,6 +41,18 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <shellapi.h>
+#endif
+
 namespace {
 
 using namespace facilitydrain;
@@ -222,10 +234,35 @@ struct Options {
   return nullptr;
 }
 
+#ifdef _WIN32
+void collect_words(int /*argc*/, char** /*argv*/, std::vector<std::string>& out) {
+  // The narrow arguments are in the active code page, which cannot spell every name,
+  // and the library takes and prints UTF-8.
+  int count = 0;
+  wchar_t** const wide = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+  if (wide == nullptr) {
+    return;
+  }
+  for (int index = 1; index < count; ++index) {
+    const int size = ::WideCharToMultiByte(CP_UTF8, 0, wide[index], -1, nullptr, 0, nullptr, nullptr);
+    std::string word(size > 0 ? static_cast<std::size_t>(size) : 1U, '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, wide[index], -1, word.data(), size, nullptr, nullptr);
+    word.pop_back();
+    out.push_back(std::move(word));
+  }
+  ::LocalFree(static_cast<HLOCAL>(wide));
+}
+#else
 void collect_words(int argc, char** argv, std::vector<std::string>& out) {
   for (int index = 1; index < argc; ++index) {
     out.emplace_back(argv[index]);
   }
+}
+#endif
+
+/// The path a word names.
+[[nodiscard]] std::filesystem::path word_path(const std::string& word) {
+  return std::filesystem::path(std::u8string(word.begin(), word.end()));
 }
 
 bool parse_options(const std::vector<std::string>& words, Options& out, std::string& error) {
@@ -436,7 +473,7 @@ bool apply_generation_fields(const Options& options, GenerationSet& set, std::st
 // silently dropped obligation would change what the plan means.
 
 bool read_consumer_file(const std::string& path, std::vector<ConsumerRecord>& out, std::string& error) {
-  std::ifstream input(std::filesystem::path(path), std::ios::binary);
+  std::ifstream input(word_path(path), std::ios::binary);
   if (!input.is_open()) {
     error = "consumer file '" + path + "' cannot be opened";
     return false;
@@ -495,6 +532,10 @@ bool read_consumer_file(const std::string& path, std::vector<ConsumerRecord>& ou
     }
     out.push_back(std::move(record));
   }
+  if (input.bad()) {
+    error = "consumer file '" + path + "' could not be read to its end";
+    return false;
+  }
   return true;
 }
 
@@ -507,13 +548,15 @@ struct OpenOutcome {
   Error error{};
 };
 
-OpenOutcome open_store(const std::string& root, bool read_only, bool reproducible_clock) {
+/// Only the creation of a plan creates a store: every other command is about a store
+/// that exists, and a mistyped --root must not leave a new one behind.
+OpenOutcome open_store(const std::string& root, bool read_only, bool reproducible_clock, bool create = false) {
   OpenOutcome outcome;
   CoordinatorOpenRequest request;
-  request.root = std::filesystem::path(root);
+  request.root = word_path(root);
   request.writer_label = "fdc";
   request.read_only = read_only;
-  request.create_if_missing = !read_only;
+  request.create_if_missing = create;
   if (reproducible_clock) {
     request.clock = std::shared_ptr<const Clock>{std::make_shared<FixedClock>(kReproducibleMilliseconds)};
   }
@@ -709,7 +752,7 @@ int cli_plan_create(const Options& options, bool json) {
     }
   }
 
-  OpenOutcome opened = open_store(*root, false, false);
+  OpenOutcome opened = open_store(*root, false, false, true);
   if (!opened.coordinator.has_value()) {
     return report_error(opened.error, json);
   }
@@ -976,7 +1019,7 @@ int cli_enumerate(const Options& options, bool json) {
             << " accepted " << yes_no(recorded.accepted) << " bound-manifest "
             << yes_no(recorded.bound_manifest) << " fenced " << yes_no(recorded.fenced)
             << " manifest " << recorded.evidence.manifest_digest.to_hex() << " commit "
-            << std::to_string(snapshot.value().last_commit.value() + 1U) << '\n';
+            << to_string(coordinator.commit_sequence()) << '\n';
   return kExitOk;
 }
 
@@ -1262,7 +1305,7 @@ int cli_ingest(const Options& options, bool json) {
             << to_token(recorded.evidence.state) << " compatible " << yes_no(recorded.compatible)
             << " rejection " << to_token(recorded.rejection) << " residuals-recorded "
             << recorded.residuals_recorded << " fenced " << yes_no(recorded.fenced) << " commit "
-            << std::to_string(view.last_commit.value() + 1U) << '\n';
+            << to_string(coordinator.commit_sequence()) << '\n';
   return kExitOk;
 }
 
@@ -1743,7 +1786,7 @@ int cli_store_inspect(const Options& options, bool json) {
     return usage_failure(error);
   }
   Result<StoreInspection> inspection =
-      inspect_store(std::filesystem::path(*root), Limits{});
+      inspect_store(word_path(*root), Limits{});
   if (!inspection) {
     return report_error(inspection.error(), json);
   }
@@ -2131,7 +2174,7 @@ struct PhaseOutcome {
 
 PhaseOutcome scenario_phase_create(const std::string& root) {
   PhaseOutcome phase;
-  OpenOutcome opened = open_store(root, false, true);
+  OpenOutcome opened = open_store(root, false, true, true);
   if (!opened.coordinator.has_value()) {
     phase.error = opened.error;
     return phase;

@@ -179,6 +179,9 @@ target_include_directories(facility_drain_coordinator
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_compile_features(facility_drain_coordinator PUBLIC cxx_std_20)
+# The coordinator serialises on a mutex.
+find_package(Threads REQUIRED)
+target_link_libraries(facility_drain_coordinator PUBLIC Threads::Threads)
 set_target_properties(facility_drain_coordinator PROPERTIES
   OUTPUT_NAME facility_drain_coordinator
   POSITION_INDEPENDENT_CODE ON
@@ -187,6 +190,13 @@ set_target_properties(facility_drain_coordinator PROPERTIES
 
 if(WIN32)
   target_compile_definitions(facility_drain_coordinator PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(BUILD_SHARED_LIBS)
+  # What export.hpp decides by.
+  target_compile_definitions(facility_drain_coordinator
+    PUBLIC FACILITYDRAIN_SHARED
+    PRIVATE FACILITYDRAIN_BUILDING_LIBRARY)
 endif()
 
 fdc_configure_target(facility_drain_coordinator)
@@ -268,13 +278,46 @@ if(FDC_BUILD_TESTS)
     tests/support/test_harness.cpp
     tests/support/test_main.cpp
     tests/support/test_process.cpp)
-  target_link_libraries(fdc_tests PRIVATE FacilityDrainCoordinator::facility_drain_coordinator)
+  if(BUILD_SHARED_LIBS)
+    # One suite tests the internal codecs, which a shared library does not export, so
+    # the program is built from the sources. The contract programs, the examples and
+    # the tool use the library itself.
+    target_sources(fdc_tests PRIVATE ${FDC_SOURCES})
+    target_include_directories(fdc_tests PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(fdc_tests PRIVATE Threads::Threads)
+    if(WIN32)
+      target_compile_definitions(fdc_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+  else()
+    target_link_libraries(fdc_tests PRIVATE FacilityDrainCoordinator::facility_drain_coordinator)
+  endif()
   target_include_directories(fdc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
   fdc_configure_target(fdc_tests)
 
   # The test binary re-executes itself to obtain real independent operating
   # system processes for the shared-writer, restart, crash and replay tests.
   add_test(NAME fdc.tests COMMAND fdc_tests)
+
+  # One program for each promise of the README. The tool's cases run the real tool.
+  foreach(subject IN ITEMS verdict ledger store tool)
+    if(subject STREQUAL "tool" AND NOT FDC_BUILD_TOOLS)
+      continue()
+    endif()
+    add_executable(test_contract_${subject}
+      tests/contract/test_contract_${subject}.cpp
+      tests/support/test_harness.cpp
+      tests/support/test_main.cpp
+      tests/support/test_process.cpp)
+    target_link_libraries(test_contract_${subject} PRIVATE FacilityDrainCoordinator::facility_drain_coordinator)
+    target_include_directories(test_contract_${subject} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
+    fdc_configure_target(test_contract_${subject})
+    if(subject STREQUAL "tool")
+      add_dependencies(test_contract_tool fdc)
+      target_compile_definitions(test_contract_tool PRIVATE "FDC_TOOL_PATH=\"$<TARGET_FILE:fdc>\"")
+    endif()
+    add_test(NAME fdc.contract.${subject} COMMAND test_contract_${subject})
+  endforeach()
 
   if(FDC_BUILD_EXAMPLES)
     foreach(source IN LISTS FDC_EXAMPLE_SOURCES)

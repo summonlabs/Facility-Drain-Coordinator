@@ -7,8 +7,9 @@ proven, and issues removal authority only when the evidence justifies it.
 
 * C++20, CMake, no third-party dependencies.
 * Library, command line tool, eight examples and a benchmark.
-* 283 tests across 27 suites, plus 8 example programs, 2 CLI scenarios, a
-  benchmark smoke test and an installed-package consumer test.
+* 283 tests across 27 suites and 23 contract cases in 4 programs, plus 8 example
+  programs, 2 CLI scenarios, a benchmark smoke test and an installed-package
+  consumer test.
 * Apache License 2.0. No telemetry transmission.
 
 ## Systems boundary
@@ -193,7 +194,8 @@ recorded it. It stops being live when any of those moves:
 * **Cancellation or failure** withdraws it permanently for that plan.
 
 Fencing also moves a **floor**: evidence observed at or before the floor can no
-longer support a grant. A revision that changes the physical membership, a new
+longer support a grant. The floor passes every observation the plan has recorded,
+so an owner whose numbering is ahead of the caller's cannot step over a fence. A revision that changes the physical membership, a new
 obligation, or an operator fence advances the floor. A restart does not, because
 a restart does not make the evidence false; it makes the authority stale.
 
@@ -229,11 +231,16 @@ that is stale, and a protected obligation that policy forbids relinquishing.
 
 Entries are keyed by identity (domain, obligation, kind), so recording the same
 one twice replaces it. Re-opening a relinquished entry means the obligation came
-back, which is treated as a new obligation appearing and withdraws authority.
+back, which is treated as a new obligation appearing: it withdraws authority and
+moves the fence floor. A protected obligation cannot be relinquished at all, and a
+report that names more obligations than the ledger may still take is refused as a
+whole.
 
 A completion report that states a residual count is a *claim about how many
 things remain*. The claim is only usable when the ledger identifies that many
-obligations and every one of them is relinquished with evidence. A count nobody
+obligations and every one of them is relinquished with evidence at least as new
+as the report: an obligation that was gone before the owner counted is not one of
+those it counted. A count nobody
 can break down is an unknown:
 
 ```text
@@ -321,7 +328,8 @@ Recovery adopts exactly one generation: the one CURRENT names, verified against
 the digest CURRENT carries. Nothing is merged. A generation file that CURRENT
 does not name is never interpreted, and a generation *above* the published one
 makes the store refuse to open (`store-recovery-failed`) because whether that
-publish happened is not knowable from the bytes. Removing the unpublished
+publish happened is not knowable from the bytes. A publish that fails at the
+pointer without the process dying is taken back by the process itself. Removing the unpublished
 generation is the documented operator action; the previous generation is intact.
 
 Limits are part of the durable record. A store may be reopened with bounds at
@@ -352,7 +360,8 @@ in two different orders.
 One writer incarnation per store, enforced by an operating system file lock held
 for the whole session. A second process is refused with `store-locked`, and
 because the lock is the operating system's, a holder that is killed releases it
-without running any cleanup. A read-only session takes no lock.
+without running any cleanup. A read-only session takes no lock; one that is opened
+while the writer publishes sees one whole generation.
 
 In process, every operation takes one mutex for its whole duration, no callback
 is ever invoked while it is held (the caller receives the requests it must
@@ -403,6 +412,8 @@ One operational note that follows from the authority model: the tool opens a
 session per invocation, and every read-write open is a restart, so a grant made
 by one invocation is not live in the next read-write invocation. Read-only
 commands still report the recorded grant and its liveness from the durable facts.
+Only `plan create` creates a store; every other command refuses a `--root` that
+holds none.
 
 ## Examples
 
@@ -449,13 +460,16 @@ with real operating system processes and real files.
 
 | Configuration | Result |
 | --- | --- |
-| Release (Ninja, MSVC, /W4 /WX) | 0 warnings, 13/13 CTest entries, 283/283 tests |
-| Debug (Ninja, MSVC, /W4 /WX) | 0 warnings, 13/13 CTest entries, 283/283 tests |
-| AddressSanitizer (/fsanitize=address, RelWithDebInfo) | 13/13 CTest entries, 283/283 tests |
+| Release (Ninja, MSVC, /W4 /WX) | 0 warnings, 17/17 CTest entries, 306/306 tests |
+| Debug (Ninja, MSVC, /W4 /WX) | 0 warnings, 17/17 CTest entries, 306/306 tests |
+| AddressSanitizer (/fsanitize=address, RelWithDebInfo) | 17/17 CTest entries, 306/306 tests |
+| Release (Ninja, GCC 14.2 and Clang 19.1, MinGW-w64, -Werror) | 0 warnings, 17/17 CTest entries, 306/306 tests |
 | Installed package consumer (out of tree, find_package) | 1/1 |
 
-What the 283 tests cover:
+What the tests cover:
 
+* **Contract cases** -- the `test_contract_*` programs hold the verdict, the residual
+  ledger, the store and the tool to the rules above.
 * **Unit and integration** -- identities, digests, limits, scopes, consumers,
   plans, lifecycle, enumeration, requests, evidence, residuals, the verdict, the
   canonical report and the internal codec.

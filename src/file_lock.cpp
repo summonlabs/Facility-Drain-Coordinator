@@ -29,6 +29,7 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -129,12 +130,7 @@ struct LockState {
     }
 #else
     if (descriptor >= 0) {
-      struct flock lock{};
-      lock.l_type = F_UNLCK;
-      lock.l_whence = SEEK_SET;
-      lock.l_start = 0;
-      lock.l_len = 0;
-      ::fcntl(descriptor, F_SETLK, &lock);
+      ::flock(descriptor, LOCK_UN);
     }
 #endif
   }
@@ -145,9 +141,9 @@ struct LockState {
 // ---------------------------------------------------------------------------
 //
 // The operating system lock alone is not enough. Windows locks belong to a file
-// handle, and POSIX fcntl locks belong to the process: on POSIX a second
-// acquire from the same process would simply succeed, and two sessions in one
-// process would both believe they are the only writer. The registry makes the
+// handle, and POSIX flock locks to an open file description, so both refuse a second
+// session of one process as well; not every file system honours the POSIX one. The
+// registry makes the
 // same process attempting a second acquire of the same path fail with
 // kStoreLocked, which is what the contract promises.
 //
@@ -300,20 +296,16 @@ Result<FileLock> FileLock::acquire(const std::filesystem::path& path, std::strin
                                   "FileLock::acquire: open: " + describe_platform_error(last) + " [path: " +
                                       to_utf8(path) + "]");
     }
-    struct flock lock{};
-    lock.l_type = F_WRLCK;
-    lock.l_whence = SEEK_SET;
-    lock.l_start = 0;
-    // A length of zero means "to the end of the file, however large it grows",
-    // so the whole file is covered without knowing its size.
-    lock.l_len = 0;
-    if (::fcntl(state->descriptor, F_SETLK, &lock) != 0) {
+    // flock(2) and not fcntl(2): an fcntl lock belongs to the process and is gone the
+    // moment any descriptor of the file is closed, which reading the holder record
+    // does. This lock belongs to the open file and lasts until that is closed.
+    if (::flock(state->descriptor, LOCK_EX | LOCK_NB) != 0) {
       const int last = errno;
-      if (last == EACCES || last == EAGAIN) {
+      if (last == EWOULDBLOCK) {
         return make_error<FileLock>(ErrorCode::kStoreLocked, locked_detail(path));
       }
       return make_error<FileLock>(ErrorCode::kStoreIoError,
-                                  "FileLock::acquire: fcntl(F_SETLK): " + describe_platform_error(last) +
+                                  "FileLock::acquire: flock: " + describe_platform_error(last) +
                                       " [path: " + to_utf8(path) + "]");
     }
     if (::ftruncate(state->descriptor, 0) != 0 || ::lseek(state->descriptor, 0, SEEK_SET) < 0) {
@@ -355,7 +347,7 @@ Result<FileLock> FileLock::acquire(const std::filesystem::path& path, std::strin
     result.handle_ = state.release();
     // The result is moved into place: a FileLock is the sole owner of the lock,
     // so it is movable but never copyable.
-    return std::move(result);
+    return Result<FileLock>{std::move(result)};
   } catch (const std::exception& error) {
     return make_error<FileLock>(ErrorCode::kStoreIoError,
                                 "FileLock::acquire: " + std::string{error.what()} + " [path: " + to_utf8(path) +

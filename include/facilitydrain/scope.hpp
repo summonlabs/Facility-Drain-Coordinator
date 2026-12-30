@@ -77,17 +77,17 @@ class DrainTargetManifest {
   /// Canonicalises the input: sorts by (kind, id) and rejects duplicates, an
   /// empty set, more entries than the limit allows, and any target that is not
   /// a drainable level. The plan scope must be one of the targets.
-  [[nodiscard]] static Result<DrainTargetManifest> create(std::vector<DrainScope> targets, const Limits& limits);
+  [[nodiscard]] FACILITYDRAIN_API static Result<DrainTargetManifest> create(std::vector<DrainScope> targets, const Limits& limits);
 
   [[nodiscard]] const std::vector<DrainScope>& targets() const noexcept { return targets_; }
   [[nodiscard]] std::size_t size() const noexcept { return targets_.size(); }
-  [[nodiscard]] bool contains(const DrainScope& scope) const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool contains(const DrainScope& scope) const noexcept;
 
   /// Domain separated digest over the canonical membership.
-  [[nodiscard]] ContentDigest digest() const;
+  [[nodiscard]] FACILITYDRAIN_API ContentDigest digest() const;
 
   /// "asset:1|asset:2|rack:9" (the canonical membership order).
-  [[nodiscard]] std::string to_canonical() const;
+  [[nodiscard]] FACILITYDRAIN_API std::string to_canonical() const;
 
  private:
   std::vector<DrainScope> targets_{};

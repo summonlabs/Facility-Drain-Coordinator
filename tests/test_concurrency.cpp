@@ -195,7 +195,7 @@ FDC_TEST(concurrency, readers_never_observe_a_half_applied_mutation) {
         request.observed_at = ObservationSequence{observation};
         request.payload_digest = digest_text("report-" + std::to_string(step));
         request.scope_manifest_digest = scaffold.plan(kPlan).spec.targets.digest();
-        const auto& bound = scaffold.plan(kPlan).spec.bindings.manifest_digest(OwnerDomain::kAsi);
+        const auto bound = scaffold.plan(kPlan).spec.bindings.manifest_digest(OwnerDomain::kAsi);
         request.manifest_digest = bound.value();
         request.generations = fdc_test::generations(1);
         request.source = "test-owner";

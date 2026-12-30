@@ -130,22 +130,22 @@ enum class ErrorCode : std::uint32_t {
 ///
 /// The detail text is diagnostic only. It never carries authority, is never
 /// parsed by this library, and is not part of any canonical encoding.
-class FACILITYDRAIN_API Error {
+class Error {
  public:
   Error() = default;
   // One text constructor only. A second overload taking std::string would make
   // Error{code, "literal"} ambiguous, and an ambiguous constructor in the error
   // path is a defect in the error path.
-  Error(ErrorCode code, std::string_view detail);
+  FACILITYDRAIN_API Error(ErrorCode code, std::string_view detail);
 
   [[nodiscard]] ErrorCode code() const noexcept { return code_; }
   [[nodiscard]] const std::string& detail() const noexcept { return detail_; }
   [[nodiscard]] bool ok() const noexcept { return code_ == ErrorCode::kOk; }
 
   /// "token: detail", or "ok" when the code is kOk.
-  [[nodiscard]] std::string to_text() const;
+  [[nodiscard]] FACILITYDRAIN_API std::string to_text() const;
 
-  [[nodiscard]] static Error make(ErrorCode code, std::string_view detail);
+  [[nodiscard]] FACILITYDRAIN_API static Error make(ErrorCode code, std::string_view detail);
 
  private:
   ErrorCode code_ = ErrorCode::kOk;
@@ -153,14 +153,14 @@ class FACILITYDRAIN_API Error {
 };
 
 /// The result of an operation that produces no value.
-class FACILITYDRAIN_API Status {
+class Status {
  public:
   Status() = default;
   Status(Error error) noexcept : error_(std::move(error)) {}  // NOLINT(google-explicit-constructor)
 
   [[nodiscard]] static Status success() noexcept { return Status{}; }
   [[nodiscard]] static Status failure(Error error) noexcept { return Status{std::move(error)}; }
-  [[nodiscard]] static Status failure(ErrorCode code, std::string_view detail);
+  [[nodiscard]] FACILITYDRAIN_API static Status failure(ErrorCode code, std::string_view detail);
 
   [[nodiscard]] bool ok() const noexcept { return error_.ok(); }
   [[nodiscard]] ErrorCode code() const noexcept { return error_.code(); }

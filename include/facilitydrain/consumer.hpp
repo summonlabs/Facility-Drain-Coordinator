@@ -100,7 +100,7 @@ class DomainMask {
 
   /// Rejects any bit outside the four known domains: an unknown bit is an
   /// unknown requirement, and unknown requirements are never dropped.
-  [[nodiscard]] static std::optional<DomainMask> from_bits(std::uint8_t bits) noexcept;
+  [[nodiscard]] FACILITYDRAIN_API static std::optional<DomainMask> from_bits(std::uint8_t bits) noexcept;
 
   [[nodiscard]] constexpr std::uint8_t bits() const noexcept { return bits_; }
   [[nodiscard]] constexpr bool contains(OwnerDomain domain) const noexcept {

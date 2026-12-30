@@ -46,7 +46,7 @@ struct GenerationSet {
   /// The firmware generation of the assets in scope.
   FirmwareGeneration firmware{};
 
-  [[nodiscard]] bool operator==(const GenerationSet& other) const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool operator==(const GenerationSet& other) const noexcept;
   [[nodiscard]] bool operator!=(const GenerationSet& other) const noexcept { return !(*this == other); }
 
   /// The name of the first generation that differs, in the fixed field order
@@ -57,12 +57,12 @@ struct GenerationSet {
   /// True when this set is componentwise not older than the other. Used to
   /// decide whether an observation could in principle supersede another; it
   /// never by itself authorises anything.
-  [[nodiscard]] bool is_at_least(const GenerationSet& other) const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool is_at_least(const GenerationSet& other) const noexcept;
 
   /// True when every generation in the set is non default. A default
   /// generation means never observed, which is never compatible with a plan
   /// binding that names a real one.
-  [[nodiscard]] bool is_complete() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool is_complete() const noexcept;
 
   /// Canonical single line rendering, used by the report and by the CLI:
   /// "scope=1 dep=2 res=3 obl=4 pol=5 topo=6 maint=7 cap=8 hw=9 fw=10".

@@ -113,7 +113,7 @@ struct DrainRequest {
 
   [[nodiscard]] FACILITYDRAIN_API Status validate(const Limits& limits) const;
   [[nodiscard]] FACILITYDRAIN_API std::string to_canonical() const;
-  [[nodiscard]] bool operator<(const DrainRequest& other) const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool operator<(const DrainRequest& other) const noexcept;
 };
 
 }  // namespace facilitydrain

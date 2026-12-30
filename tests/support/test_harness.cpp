@@ -178,10 +178,14 @@ std::string render(facilitydrain::ErrorCode value) { return std::string{facility
 
 int run_all(const std::vector<std::string>& arguments) {
   std::string filter;
+  std::string exact;
   bool list_only = false;
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     if (arguments[index] == "--filter" && index + 1 < arguments.size()) {
       filter = arguments[index + 1];
+      ++index;
+    } else if (arguments[index] == "--case" && index + 1 < arguments.size()) {
+      exact = arguments[index + 1];
       ++index;
     } else if (arguments[index] == "--list") {
       list_only = true;
@@ -202,6 +206,9 @@ int run_all(const std::vector<std::string>& arguments) {
   for (const Entry& entry : entries) {
     const std::string full = entry.suite + "." + entry.name;
     if (!filter.empty() && full.find(filter) == std::string::npos) {
+      continue;
+    }
+    if (!exact.empty() && entry.name != exact) {
       continue;
     }
     if (list_only) {

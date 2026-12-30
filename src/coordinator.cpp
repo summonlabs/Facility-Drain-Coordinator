@@ -138,7 +138,9 @@ EvidenceId evidence_id_for(PlanId plan, OwnerDomain domain, EvidenceGeneration g
   return EvidenceId{value == 0 ? 1U : value};
 }
 
-bool upsert_residual(PlanRecord& plan, ResidualEntry entry, const Limits& limits) {
+bool upsert_residual(PlanRecord& plan, ResidualEntry entry, const Limits& /*limits*/) {
+  // The caller has checked the bound: an entry is never dropped to make room for
+  // another, because a dropped one is an unresolved obligation nobody sees.
   bool reopened = false;
   bool replaced = false;
   for (auto& existing : plan.residuals.entries) {
@@ -157,11 +159,6 @@ bool upsert_residual(PlanRecord& plan, ResidualEntry entry, const Limits& limits
     plan.residuals.entries.push_back(std::move(entry));
   }
   std::sort(plan.residuals.entries.begin(), plan.residuals.entries.end());
-  if (limits.max_residuals_per_plan != 0 && plan.residuals.entries.size() > limits.max_residuals_per_plan) {
-    const std::size_t excess = plan.residuals.entries.size() - limits.max_residuals_per_plan;
-    plan.residuals.entries.erase(plan.residuals.entries.begin(),
-                                 plan.residuals.entries.begin() + static_cast<std::ptrdiff_t>(excess));
-  }
   return reopened;
 }
 
@@ -273,13 +270,26 @@ Result<Coordinator> Coordinator::open_ephemeral(const EphemeralOptions& options)
 // ---------------------------------------------------------------------------
 
 const RecoveryReport& Coordinator::recovery() const noexcept { return impl_->recovery; }
-IncarnationId Coordinator::incarnation() const noexcept { return impl_->state.incarnation; }
-ControlEpoch Coordinator::control_epoch() const noexcept { return impl_->state.control_epoch; }
-CommitSequence Coordinator::commit_sequence() const noexcept { return impl_->state.commit_sequence; }
+IncarnationId Coordinator::incarnation() const noexcept {
+  const std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->state.incarnation;
+}
+ControlEpoch Coordinator::control_epoch() const noexcept {
+  const std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->state.control_epoch;
+}
+CommitSequence Coordinator::commit_sequence() const noexcept {
+  const std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->state.commit_sequence;
+}
 ObservationSequence Coordinator::observation_sequence() const noexcept {
+  const std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->state.observation_sequence;
 }
-Limits Coordinator::limits() const noexcept { return impl_->state.limits; }
+Limits Coordinator::limits() const noexcept {
+  const std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->state.limits;
+}
 bool Coordinator::durable() const noexcept { return impl_->durable; }
 
 // ---------------------------------------------------------------------------

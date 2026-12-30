@@ -115,6 +115,11 @@ class StoreSession {
   [[nodiscard]] const std::filesystem::path& root() const noexcept { return root_; }
 
  private:
+  /// One attempt at an open; a read only one is repeated while a writer moves on.
+  [[nodiscard]] static Result<StoreSession> open_once(const StoreOpenOptions& options, RecoveryReport& report,
+                                                      CoordinatorState& state);
+  /// Takes back what a publish left that failed at the pointer step.
+  void undo_publish(std::uint64_t sequence) noexcept;
   [[nodiscard]] Status write_generation(std::uint64_t sequence, std::span<const std::byte> container,
                                         const PublishFaultHooks& hooks);
   [[nodiscard]] Status write_pointer(std::uint64_t sequence, ContentDigest container_digest,
@@ -125,6 +130,10 @@ class StoreSession {
   Limits limits_{};
   PublishFaultHooks faults_{};
   std::uint64_t sequence_ = 0;
+  /// The digest of the published container, which its pointer record carries.
+  ContentDigest container_digest_{};
+  /// Set while a failed publish could not be taken back.
+  bool uncertain_ = false;
   bool read_only_ = false;
   bool open_ = false;
   void* lock_ = nullptr;

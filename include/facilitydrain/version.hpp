@@ -5,6 +5,8 @@
 #ifndef FACILITYDRAIN_VERSION_HPP
 #define FACILITYDRAIN_VERSION_HPP
 
+#include "facilitydrain/export.hpp"
+
 #include <cstdint>
 #include <string_view>
 
@@ -16,7 +18,7 @@ inline constexpr std::uint32_t kVersionMinor = 0;
 inline constexpr std::uint32_t kVersionPatch = 0;
 
 /// "1.0.0".
-[[nodiscard]] const char* version_string() noexcept;
+[[nodiscard]] FACILITYDRAIN_API const char* version_string() noexcept;
 
 /// The encoding version of the canonical coordinator state payload. A reader
 /// accepts exactly this version: an unknown payload version is never guessed at.

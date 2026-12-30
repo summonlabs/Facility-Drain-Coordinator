@@ -24,6 +24,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <thread>
 #include <vector>
 
 namespace facilitydrain {
@@ -490,18 +491,23 @@ struct DirectoryScan {
       // for a std::filesystem::path argument.
       const Result<std::uint64_t> bytes = detail::file_size(path);
       if (!bytes) {
+        if (bytes.error().code() == ErrorCode::kStoreNotFound) {
+          // Pruned by the writer between the listing and this look at it.
+          continue;
+        }
         return Result<DirectoryScan>{bytes.error()};
       }
       scan.generations.push_back(GenerationEntry{sequence, path, bytes.value()});
       continue;
     }
-    if (name.starts_with(kTransientFilePrefix)) {
+    std::error_code kind;
+    if (name.starts_with(kTransientFilePrefix) && !std::filesystem::is_directory(iterator->symlink_status(kind))) {
       scan.transient_files.push_back(path);
       const Result<std::uint64_t> bytes = detail::file_size(path);
       if (bytes) {
-        // A transient entry that is not a readable file -- a directory, for
-        // instance -- still counts as a transient entry; it is reported by name
-        // and removed as such.
+        // A transient file that is gone by now, or cannot be measured, still
+        // counts; the store creates only files, so a folder of that name is not
+        // one of its own.
         scan.transient_bytes += bytes.value();
       }
       continue;
@@ -753,6 +759,37 @@ struct DirectoryScan {
   return Status::success();
 }
 
+/// Runs one attempt of a read only operation until it saw one generation throughout.
+///
+/// A reader takes no lock, so a writer can publish and prune between any two of its
+/// steps: the pointer it read may name a generation that is gone, and a generation it
+/// listed may be the one whose pointer is just being replaced. An attempt that fails
+/// for such a reason is repeated for a bounded time (about 2 s); one that fails with
+/// an unchanged pointer for any other reason is the answer.
+template <class Attempt>
+[[nodiscard]] auto read_one_generation(const std::filesystem::path& root, const Attempt& attempt)
+    -> decltype(attempt()) {
+  const std::filesystem::path pointer = root / std::string(kPointerFileName);
+  const auto read_pointer = [&pointer]() -> std::vector<std::byte> {
+    Result<std::vector<std::byte>> bytes = read_file_bounded(pointer, kPointerRecordSize);
+    return bytes ? std::move(bytes).value() : std::vector<std::byte>{};
+  };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+  while (true) {
+    const std::vector<std::byte> before = read_pointer();
+    auto outcome = attempt();
+    if (outcome || std::chrono::steady_clock::now() >= deadline) {
+      return outcome;
+    }
+    const ErrorCode code = outcome.error().code();
+    const bool may_pass = code == ErrorCode::kStoreRecoveryFailed || code == ErrorCode::kStoreIoError;
+    if (before == read_pointer() && (!may_pass || before.empty())) {
+      return outcome;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+  }
+}
+
 /// A staged file is never authoritative, so every failure after it was created
 /// removes it. An open removes any that a crash left behind.
 void discard_staged(const std::filesystem::path& staged) noexcept {
@@ -777,6 +814,8 @@ StoreSession::StoreSession(StoreSession&& other) noexcept
       limits_(other.limits_),
       faults_(other.faults_),
       sequence_(other.sequence_),
+      container_digest_(other.container_digest_),
+      uncertain_(other.uncertain_),
       read_only_(other.read_only_),
       open_(other.open_),
       lock_(other.lock_) {
@@ -793,6 +832,8 @@ StoreSession& StoreSession::operator=(StoreSession&& other) noexcept {
     limits_ = other.limits_;
     faults_ = other.faults_;
     sequence_ = other.sequence_;
+    container_digest_ = other.container_digest_;
+    uncertain_ = other.uncertain_;
     read_only_ = other.read_only_;
     open_ = other.open_;
     lock_ = other.lock_;
@@ -804,6 +845,17 @@ StoreSession& StoreSession::operator=(StoreSession&& other) noexcept {
 
 Result<StoreSession> StoreSession::open(const StoreOpenOptions& options, RecoveryReport& report,
                                         CoordinatorState& state) {
+  if (!options.read_only || options.root.empty()) {
+    return open_once(options, report, state);
+  }
+  return read_one_generation(options.root, [&]() {
+    report = RecoveryReport{};
+    return open_once(options, report, state);
+  });
+}
+
+Result<StoreSession> StoreSession::open_once(const StoreOpenOptions& options, RecoveryReport& report,
+                                             CoordinatorState& state) {
   try {
     const Status limits_status = options.limits.validate();
     if (!limits_status.ok()) {
@@ -908,7 +960,7 @@ Result<StoreSession> StoreSession::open(const StoreOpenOptions& options, Recover
       state.commit_sequence = CommitSequence{0};
       state.observation_sequence = ObservationSequence{0};
       session.open_ = true;
-      return std::move(session);
+      return Result<StoreSession>{std::move(session)};
     }
 
     const Result<std::uint64_t> pointer_size = detail::file_size(pointer_path);
@@ -1070,8 +1122,9 @@ Result<StoreSession> StoreSession::open(const StoreOpenOptions& options, Recover
 
     state = std::move(recovered);
     session.sequence_ = pointer.sequence;
+    session.container_digest_ = pointer.container_digest;
     session.open_ = true;
-    return std::move(session);
+    return Result<StoreSession>{std::move(session)};
   } catch (const std::filesystem::filesystem_error& error) {
     return make_error<StoreSession>(ErrorCode::kStoreIoError,
                                     "StoreSession::open: " + std::string{error.what()});
@@ -1089,6 +1142,10 @@ Status StoreSession::publish(const CoordinatorState& state) {
   if (!open_) {
     return store_failure(ErrorCode::kInternal, "publish", root_,
                          "the store session is not open");
+  }
+  if (uncertain_) {
+    return store_failure(ErrorCode::kCommitFailed, "publish", root_,
+                         "an earlier publish failed and could not be undone; the store has to be opened again");
   }
   try {
     // The published sequence is the state's own commit sequence. A state that
@@ -1135,8 +1192,10 @@ Status StoreSession::publish(const CoordinatorState& state) {
 
     // Step 6: the pointer. Until it names the new generation, the new
     // generation does not exist as far as any reader is concerned.
-    const Status pointer = write_pointer(state.commit_sequence.value(), digest_bytes(container), faults_);
+    const ContentDigest container_digest = digest_bytes(container);
+    const Status pointer = write_pointer(state.commit_sequence.value(), container_digest, faults_);
     if (!pointer.ok()) {
+      undo_publish(state.commit_sequence.value());
       return pointer;
     }
 
@@ -1144,6 +1203,7 @@ Status StoreSession::publish(const CoordinatorState& state) {
     // flushed, so a crash before this point leaves the previous sequence, and
     // after it the new one.
     sequence_ = state.commit_sequence.value();
+    container_digest_ = container_digest;
 
     // Step 7: prune generations outside the retention bound and any remaining
     // transient file. This runs after the commit is durable, so a pruning
@@ -1157,6 +1217,39 @@ Status StoreSession::publish(const CoordinatorState& state) {
     return store_failure(ErrorCode::kStoreIoError, "publish", root_, error.what());
   } catch (const std::exception& error) {
     return store_failure(ErrorCode::kStoreIoError, "publish", root_, error.what());
+  }
+}
+
+void StoreSession::undo_publish(std::uint64_t sequence) noexcept {
+  // The caller is told that the mutation did not happen, so the store has to say the
+  // same: the pointer names the previous generation, or nothing in a store that never
+  // published, and the new generation file is gone. Left behind, that file would keep
+  // the store from being opened again.
+  uncertain_ = true;
+  try {
+    const std::filesystem::path pointer_path = root_ / std::string(kPointerFileName);
+    const Result<std::vector<std::byte>> bytes = read_file_bounded(pointer_path, kPointerRecordSize);
+    if (bytes) {
+      PointerView named;
+      if (!verify_pointer_record(bytes.value(), pointer_path, named).ok()) {
+        return;
+      }
+      if (named.sequence == sequence && sequence != sequence_) {
+        const Status restored = sequence_ == 0 ? remove_file(pointer_path)
+                                               : write_pointer(sequence_, container_digest_, PublishFaultHooks{});
+        if (!restored.ok()) {
+          return;
+        }
+      }
+    } else if (bytes.error().code() != ErrorCode::kStoreNotFound) {
+      return;
+    }
+    if (sequence != sequence_ && !remove_file(root_ / generation_file_name(sequence)).ok()) {
+      return;
+    }
+    uncertain_ = false;
+  } catch (const std::exception&) {
+    // Nothing is known about the directory any more; the flag above says so.
   }
 }
 
@@ -1239,7 +1332,9 @@ Status StoreSession::prune(std::uint64_t published_sequence) {
 // Read only inspection
 // ---------------------------------------------------------------------------
 
-Result<StoreInspection> inspect_store(const std::filesystem::path& root, const Limits& limits) {
+namespace {
+
+Result<StoreInspection> inspect_once(const std::filesystem::path& root, const Limits& limits) {
   try {
     const Status limits_status = limits.validate();
     if (!limits_status.ok()) {
@@ -1366,6 +1461,12 @@ Result<StoreInspection> inspect_store(const std::filesystem::path& root, const L
     return make_error<StoreInspection>(ErrorCode::kStoreIoError,
                                        "inspect_store: " + std::string{error.what()});
   }
+}
+
+}  // namespace
+
+Result<StoreInspection> inspect_store(const std::filesystem::path& root, const Limits& limits) {
+  return detail::read_one_generation(root, [&]() { return inspect_once(root, limits); });
 }
 
 }  // namespace facilitydrain

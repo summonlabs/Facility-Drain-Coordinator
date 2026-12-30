@@ -33,18 +33,18 @@ class ContentDigest {
 
   constexpr ContentDigest() noexcept = default;
 
-  [[nodiscard]] static ContentDigest from_bytes(std::span<const std::byte, kSize> bytes) noexcept;
+  [[nodiscard]] FACILITYDRAIN_API static ContentDigest from_bytes(std::span<const std::byte, kSize> bytes) noexcept;
 
   /// Parses exactly 64 lowercase hexadecimal characters. Uppercase, 0x
   /// prefixes, separators and short or long forms are all rejected: exactly one
   /// spelling is canonical.
-  [[nodiscard]] static std::optional<ContentDigest> from_hex(std::string_view text) noexcept;
+  [[nodiscard]] FACILITYDRAIN_API static std::optional<ContentDigest> from_hex(std::string_view text) noexcept;
 
-  [[nodiscard]] std::string to_hex() const;
+  [[nodiscard]] FACILITYDRAIN_API std::string to_hex() const;
 
   /// True when every byte is zero. Such a digest is never produced by hashing;
   /// it means no digest recorded, and is treated as missing, never as a match.
-  [[nodiscard]] bool is_zero() const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool is_zero() const noexcept;
 
   [[nodiscard]] std::span<const std::byte, kSize> bytes() const noexcept {
     return std::span<const std::byte, kSize>{bytes_.data(), kSize};

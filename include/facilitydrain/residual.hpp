@@ -89,8 +89,8 @@ struct ResidualEntry {
 
   /// Canonical identity of the entry inside a ledger.
   [[nodiscard]] FACILITYDRAIN_API std::string to_canonical() const;
-  [[nodiscard]] bool operator<(const ResidualEntry& other) const noexcept;
-  [[nodiscard]] bool operator==(const ResidualEntry& other) const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool operator<(const ResidualEntry& other) const noexcept;
+  [[nodiscard]] FACILITYDRAIN_API bool operator==(const ResidualEntry& other) const noexcept;
 };
 
 /// The residual ledger of one plan, in canonical order.

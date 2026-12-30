@@ -11,6 +11,7 @@
 #include "facilitydrain/report.hpp"
 #include "facilitydrain/residual.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -57,6 +58,21 @@ std::uint32_t count_mandatory(const DrainPlanSnapshot& plan, OwnerDomain domain)
     }
   }
   return total;
+}
+
+/// The obligations a report that counts what remains can have meant: the ones whose
+/// relinquishment is proven by evidence at least as new as that report. One that was
+/// gone before the owner counted is not among those the owner counted.
+std::uint32_t relinquished_since(const ResidualLedger& ledger, OwnerDomain domain, EvidenceGeneration report) {
+  std::vector<ObligationId> obligations;
+  for (const auto& entry : ledger.entries) {
+    if (entry.domain == domain && entry.obligation.value() != 0 && entry.state == ResidualState::kRelinquished &&
+        entry.resolution_evidence_generation >= report) {
+      obligations.push_back(entry.obligation);
+    }
+  }
+  std::sort(obligations.begin(), obligations.end());
+  return static_cast<std::uint32_t>(std::unique(obligations.begin(), obligations.end()) - obligations.begin());
 }
 
 bool has_open_protected(const ResidualLedger& ledger, OwnerDomain domain) {
@@ -261,6 +277,15 @@ DomainAssessment assess_domain(const DrainPlanSnapshot& plan, OwnerDomain domain
     return assessment;
   }
 
+  const std::uint32_t accounted = relinquished_since(ledger, domain, completion.evidence.generation);
+  if (accounted < assessment.residual_count) {
+    assessment.verdict = DomainVerdict::kUnknown;
+    assessment.blocking_code = ErrorCode::kUnknownObligation;
+    assessment.reason = "the owning system reports " + std::to_string(assessment.residual_count) +
+                        " obligations remaining but only " + std::to_string(accounted) +
+                        " are relinquished with evidence as new as that report";
+    return assessment;
+  }
   assessment.verdict = DomainVerdict::kProvenComplete;
   assessment.blocking_code = ErrorCode::kOk;
   assessment.reason = "every reported obligation is relinquished with evidence";

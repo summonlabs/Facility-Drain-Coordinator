@@ -26,10 +26,6 @@ namespace {
 
 constexpr PlanId kPlan{31};
 
-DomainMask asi_and_dfi() {
-  return DomainMask::of(OwnerDomain::kAsi).with(OwnerDomain::kDfi);
-}
-
 }  // namespace
 
 FDC_TEST(persistence, a_durable_store_reopens_with_the_same_facts) {
